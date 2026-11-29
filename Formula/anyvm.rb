@@ -3,8 +3,8 @@ class Anyvm < Formula
 
   desc "Run any VM anywhere: BSD, Illumos, and Linux guests with QEMU"
   homepage "https://github.com/anyvm-org/anyvm"
-  url "https://files.pythonhosted.org/packages/86/af/688553b8d736cafc4277ed10f884c406f6b1534dec86e5a136c1136ba560/anyvm_py-0.7.7.tar.gz"
-  sha256 "b81c95e92bce48d9f61b03f455e22a7550b22f7c1ed492b2755aaf31397d64f4"
+  url "https://files.pythonhosted.org/packages/32/80/d27654b177d23037aceedaca531601868885ba3891b7f87ac2e9e3b65718/anyvm_py-0.7.8.tar.gz"
+  sha256 "ef5719371c0495460515bb984f447a366df8a43bcc5c2f10979a69f748ccb7ec"
   license "MIT"
 
   depends_on "python@3.14"
