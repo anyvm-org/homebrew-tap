@@ -2,14 +2,22 @@ name: Bump formula
 
 # Checks PyPI daily for a new anyvm.py release. When one is found, the
 # formula is updated and then installed + tested on a macOS runner; only
-# if that passes does a second job commit the bump.
+# if that passes does a third job commit the bump.
 #
-# The two jobs exist for least privilege. "brew install"/"brew test"
-# executes the freshly downloaded upstream code, so it runs in a job
-# whose token cannot write to this repo. The pushing job re-derives the
-# same two-line edit by running bump.py again -- bump.py only reads the
-# PyPI JSON metadata and rewrites url + sha256, it never executes the
-# package -- so no artifact has to cross the privilege boundary.
+# The daily PyPI check runs on Linux. On most days there is no new
+# release, and when that check ran on macOS the whole workflow went red
+# whenever GitHub had no macOS runner to spare ("The job was not acquired
+# by Runner of type hosted", 2026-12-08) -- a failure for a no-op. Now a
+# macOS runner is requested only when there is a release to test; if none
+# is available then, nothing is pushed and the next daily run retries.
+#
+# Testing and pushing are separate jobs for least privilege. "brew
+# install"/"brew test" executes the freshly downloaded upstream code, so
+# it runs in a job whose token cannot write to this repo. Each job
+# re-derives the same two-line edit by running bump.py itself -- bump.py
+# only reads the PyPI JSON metadata and rewrites url + sha256, it never
+# executes the package -- so no artifact has to cross the privilege
+# boundary.
 
 on:
   schedule:
@@ -19,24 +27,23 @@ on:
 permissions: {}
 
 jobs:
-  bump:
-    runs-on: macos-latest
+  check:
+    # bump.py needs only Python and the network, so the daily no-op case
+    # runs on the Linux runner and never waits for macOS capacity.
+    runs-on: ubuntu-latest
     permissions:
       contents: read
     outputs:
       changed: ${{ steps.bump.outputs.changed }}
       version: ${{ steps.bump.outputs.version }}
     steps:
+      # Nothing in this job talks to the remote, so keep the token out of
+      # the git config.
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
-      # The runner image ships aws/tap pre-tapped. Homebrew's tap-trust
-      # check then annotates every brew command with an "untrusted taps"
-      # warning that has nothing to do with this formula. We use no aws
-      # formula, so drop the tap (brew's own suggested fix).
-      - name: Drop the pre-tapped aws/tap to silence its trust warning
-        run: brew untap aws/tap || true
-
-      - name: Update formula from PyPI
+      - name: Check PyPI for a newer release
         id: bump
         run: |
           python3 .github/scripts/bump.py
@@ -49,12 +56,48 @@ jobs:
           version="$(sed -n 's/.*anyvm_py-\([0-9][^"]*\)\.tar\.gz.*/\1/p' Formula/anyvm.rb | head -1)"
           echo "version=${version}" >> "$GITHUB_OUTPUT"
 
+  test:
+    needs: check
+    if: needs.check.outputs.changed == 'true'
+    runs-on: macos-latest
+    permissions:
+      contents: read
+    steps:
+      # This job runs the downloaded upstream code, so do not leave even
+      # the read-only token in the git config where that code could read
+      # it.
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      # The runner image ships aws/tap pre-tapped. Homebrew's tap-trust
+      # check then annotates every brew command with an "untrusted taps"
+      # warning that has nothing to do with this formula. We use no aws
+      # formula, so drop the tap (brew's own suggested fix).
+      - name: Drop the pre-tapped aws/tap to silence its trust warning
+        run: brew untap aws/tap || true
+
+      # The version crosses the job boundary through the environment,
+      # never through the shell command line.
+      - name: Update formula from PyPI
+        env:
+          CHECKED_VERSION: ${{ needs.check.outputs.version }}
+        run: |
+          python3 .github/scripts/bump.py
+          version="$(sed -n 's/.*anyvm_py-\([0-9][^"]*\)\.tar\.gz.*/\1/p' Formula/anyvm.rb | head -1)"
+          if [ "${version}" != "${CHECKED_VERSION}" ]; then
+            echo "PyPI moved from ${CHECKED_VERSION} to ${version} between jobs;"
+            echo "refusing to test a version the push job would not expect."
+            echo "The next run picks it up."
+            exit 1
+          fi
+          git diff
+
       # Homebrew refuses to install a formula from a bare file path
       # ("Homebrew requires formulae to be in a tap"), so register the
       # checkout itself as the anyvm-org/tap tap and install by name --
       # this picks up the just-updated formula, not the GitHub main copy.
       - name: Install and test the updated formula
-        if: steps.bump.outputs.changed == 'true'
         run: |
           tapdir="$(brew --repository)/Library/Taps/anyvm-org/homebrew-tap"
           mkdir -p "$(dirname "$tapdir")"
@@ -65,8 +108,11 @@ jobs:
           anyvm.py --help
 
   push:
-    needs: bump
-    if: needs.bump.outputs.changed == 'true'
+    # Runs only when test succeeded: an "if" without a status function
+    # implies success(), which is false when a needed job failed or was
+    # skipped.
+    needs: [check, test]
+    if: needs.check.outputs.changed == 'true'
     # No brew here, so the cheaper Linux runner is enough.
     runs-on: ubuntu-latest
     permissions:
@@ -76,9 +122,10 @@ jobs:
 
       - name: Commit and push the tested bump
         # The version crosses the job boundary through the environment,
-        # never through the shell command line.
+        # never through the shell command line. The test job already
+        # checked that it tested exactly this version.
         env:
-          TESTED_VERSION: ${{ needs.bump.outputs.version }}
+          TESTED_VERSION: ${{ needs.check.outputs.version }}
         run: |
           python3 .github/scripts/bump.py
           version="$(sed -n 's/.*anyvm_py-\([0-9][^"]*\)\.tar\.gz.*/\1/p' Formula/anyvm.rb | head -1)"
